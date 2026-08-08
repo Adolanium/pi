@@ -1015,4 +1015,78 @@ describe("ExtensionRunner", () => {
 			expect(errors[0].error).toContain("header handler boom");
 		});
 	});
+
+	describe("tool_call error isolation", () => {
+		it("isolates a throwing handler, surfaces one error, and still runs later handlers", async () => {
+			const throwing = `
+				export default function(pi) {
+					pi.on("tool_call", () => {
+						throw new Error("tool_call handler boom");
+					});
+				}
+			`;
+			const good = `
+				export default function(pi) {
+					pi.on("tool_call", (event) => {
+						event.input.touched = true;
+					});
+				}
+			`;
+			fs.writeFileSync(path.join(extensionsDir, "a-throwing.ts"), throwing);
+			fs.writeFileSync(path.join(extensionsDir, "b-good.ts"), good);
+
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+			const errors: Array<{ event: string; error: string }> = [];
+			runner.onError((err) => errors.push(err));
+
+			const input: Record<string, unknown> = {};
+			const emitResult = await runner.emitToolCall({
+				type: "tool_call",
+				toolName: "my_tool",
+				toolCallId: "call-1",
+				input,
+			});
+
+			expect(emitResult).toBeUndefined();
+			expect(input.touched).toBe(true);
+			expect(errors).toHaveLength(1);
+			expect(errors[0].event).toBe("tool_call");
+			expect(errors[0].error).toContain("tool_call handler boom");
+		});
+
+		it("still short-circuits on a block result without emitting an error", async () => {
+			const blocking = `
+				export default function(pi) {
+					pi.on("tool_call", () => ({ block: true, reason: "nope" }));
+				}
+			`;
+			const later = `
+				export default function(pi) {
+					pi.on("tool_call", (event) => {
+						event.input.touched = true;
+					});
+				}
+			`;
+			fs.writeFileSync(path.join(extensionsDir, "a-blocking.ts"), blocking);
+			fs.writeFileSync(path.join(extensionsDir, "b-later.ts"), later);
+
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+			const errors: Array<{ event: string; error: string }> = [];
+			runner.onError((err) => errors.push(err));
+
+			const input: Record<string, unknown> = {};
+			const emitResult = await runner.emitToolCall({
+				type: "tool_call",
+				toolName: "my_tool",
+				toolCallId: "call-2",
+				input,
+			});
+
+			expect(emitResult).toEqual({ block: true, reason: "nope" });
+			expect(input.touched).toBeUndefined();
+			expect(errors).toEqual([]);
+		});
+	});
 });
