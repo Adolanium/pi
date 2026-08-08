@@ -1179,6 +1179,44 @@ describe("Editor component", () => {
 			const reconstructed = chunks.map((c) => line.slice(c.startIndex, c.endIndex)).join("");
 			assert.strictEqual(reconstructed, line);
 		});
+
+		it("does not recurse forever on an emoji wider than maxWidth", () => {
+			// A single grapheme wider than maxWidth is not a paste marker and
+			// cannot be split further; it must become its own (overflowing)
+			// chunk instead of recursing with identical arguments.
+			const line = "😀";
+			const chunks = wordWrapLine(line, 1);
+
+			assert.strictEqual(chunks.length, 1);
+			assert.strictEqual(chunks[0]!.text, "😀");
+
+			const reconstructed = chunks.map((c) => line.slice(c.startIndex, c.endIndex)).join("");
+			assert.strictEqual(reconstructed, line);
+		});
+
+		it("does not recurse forever on a CJK character wider than maxWidth", () => {
+			const line = "你";
+			const chunks = wordWrapLine(line, 1);
+
+			assert.strictEqual(chunks.length, 1);
+			assert.strictEqual(chunks[0]!.text, "你");
+
+			const reconstructed = chunks.map((c) => line.slice(c.startIndex, c.endIndex)).join("");
+			assert.strictEqual(reconstructed, line);
+		});
+
+		it("isolates a wide grapheme as its own chunk mid-line", () => {
+			const line = "ab你cd";
+			const chunks = wordWrapLine(line, 1);
+
+			assert.deepStrictEqual(
+				chunks.map((c) => c.text),
+				["a", "b", "你", "c", "d"],
+			);
+
+			const reconstructed = chunks.map((c) => line.slice(c.startIndex, c.endIndex)).join("");
+			assert.strictEqual(reconstructed, line);
+		});
 	});
 
 	describe("Kill ring", () => {

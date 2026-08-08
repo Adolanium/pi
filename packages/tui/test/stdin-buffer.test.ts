@@ -435,6 +435,77 @@ describe("StdinBuffer", () => {
 		});
 	});
 
+	describe("Paste Timeout", () => {
+		let emittedPaste: string[] = [];
+
+		beforeEach(() => {
+			buffer = new StdinBuffer({ timeout: 10, pasteTimeout: 50 });
+
+			emittedSequences = [];
+			buffer.on("data", (sequence) => {
+				emittedSequences.push(sequence);
+			});
+
+			emittedPaste = [];
+			buffer.on("paste", (data) => {
+				emittedPaste.push(data);
+			});
+		});
+
+		it("should recover from a lost paste end marker after the paste timeout", async () => {
+			processInput("\x1b[200~hello");
+			assert.deepStrictEqual(emittedPaste, []);
+			assert.deepStrictEqual(emittedSequences, []);
+
+			await wait(75);
+
+			// Buffered content is re-fed through the normal input path
+			assert.deepStrictEqual(emittedPaste, []);
+			assert.deepStrictEqual(emittedSequences, ["h", "e", "l", "l", "o"]);
+
+			// Input works again afterwards
+			processInput("x");
+			assert.deepStrictEqual(emittedSequences, ["h", "e", "l", "l", "o", "x"]);
+		});
+
+		it("should re-arm the paste timeout on each arriving chunk", async () => {
+			processInput("\x1b[200~hel");
+			await wait(30);
+			processInput("lo ");
+			await wait(30);
+			processInput("world\x1b[201~");
+
+			// Total time exceeds the timeout, but no single gap does
+			assert.deepStrictEqual(emittedPaste, ["hello world"]);
+			assert.deepStrictEqual(emittedSequences, []);
+
+			// Timer is cleared by the end marker: nothing more fires
+			await wait(75);
+			assert.deepStrictEqual(emittedPaste, ["hello world"]);
+			assert.deepStrictEqual(emittedSequences, []);
+		});
+
+		it("should not fire the paste timeout when the end marker arrives in time", async () => {
+			processInput("\x1b[200~pasted\x1b[201~");
+			assert.deepStrictEqual(emittedPaste, ["pasted"]);
+
+			await wait(75);
+
+			assert.deepStrictEqual(emittedPaste, ["pasted"]);
+			assert.deepStrictEqual(emittedSequences, []);
+		});
+
+		it("should cancel the paste timeout on clear()", async () => {
+			processInput("\x1b[200~hello");
+			buffer.clear();
+
+			await wait(75);
+
+			assert.deepStrictEqual(emittedPaste, []);
+			assert.deepStrictEqual(emittedSequences, []);
+		});
+	});
+
 	describe("Destroy", () => {
 		it("should clear buffer on destroy", () => {
 			processInput("\x1b[<35");

@@ -260,6 +260,14 @@ export type StdinBufferOptions = {
 	 * After this time, the buffer is flushed even if incomplete
 	 */
 	timeout?: number;
+	/**
+	 * Maximum idle time while waiting for the bracketed paste end marker
+	 * (default: 5000ms). Re-armed on every arriving paste chunk, so slow
+	 * pastes are not cut off. If it fires (end marker lost, e.g. tmux/SSH
+	 * hiccup), paste mode is aborted and the buffered content is reprocessed
+	 * as normal input so the user is not stuck.
+	 */
+	pasteTimeout?: number;
 };
 
 export type StdinBufferEventMap = {
@@ -277,11 +285,14 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	private readonly timeoutMs: number;
 	private pasteMode: boolean = false;
 	private pasteBuffer: string = "";
+	private pasteTimeout: ReturnType<typeof setTimeout> | null = null;
+	private readonly pasteTimeoutMs: number;
 	private pendingKittyPrintableCodepoint: number | undefined;
 
 	constructor(options: StdinBufferOptions = {}) {
 		super();
 		this.timeoutMs = options.timeout ?? 10;
+		this.pasteTimeoutMs = options.pasteTimeout ?? 5000;
 	}
 
 	public process(data: string | Buffer): void {
@@ -324,12 +335,15 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				this.pasteMode = false;
 				this.pasteBuffer = "";
 				this.pendingKittyPrintableCodepoint = undefined;
+				this.clearPasteTimeout();
 
 				this.emit("paste", pastedContent);
 
 				if (remaining.length > 0) {
 					this.process(remaining);
 				}
+			} else {
+				this.armPasteTimeout();
 			}
 			return;
 		}
@@ -364,6 +378,8 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				if (remaining.length > 0) {
 					this.process(remaining);
 				}
+			} else {
+				this.armPasteTimeout();
 			}
 			return;
 		}
@@ -383,6 +399,37 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 					this.emitDataSequence(sequence);
 				}
 			}, this.timeoutMs);
+		}
+	}
+
+	private armPasteTimeout(): void {
+		this.clearPasteTimeout();
+		this.pasteTimeout = setTimeout(() => {
+			this.pasteTimeout = null;
+			this.abortPaste();
+		}, this.pasteTimeoutMs);
+		this.pasteTimeout.unref?.();
+	}
+
+	private clearPasteTimeout(): void {
+		if (this.pasteTimeout) {
+			clearTimeout(this.pasteTimeout);
+			this.pasteTimeout = null;
+		}
+	}
+
+	/**
+	 * Exit paste mode without an end marker and re-feed the buffered content
+	 * through the normal input path.
+	 */
+	private abortPaste(): void {
+		const buffered = this.pasteBuffer;
+		this.pasteMode = false;
+		this.pasteBuffer = "";
+		this.pendingKittyPrintableCodepoint = undefined;
+
+		if (buffered.length > 0) {
+			this.process(buffered);
 		}
 	}
 
@@ -418,6 +465,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			clearTimeout(this.timeout);
 			this.timeout = null;
 		}
+		this.clearPasteTimeout();
 		this.buffer = "";
 		this.pasteMode = false;
 		this.pasteBuffer = "";

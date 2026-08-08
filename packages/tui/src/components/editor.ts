@@ -160,12 +160,14 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 			wrapOppIndex = -1;
 		}
 
-		if (gWidth > maxWidth) {
-			// Single atomic segment wider than maxWidth (e.g. paste marker
-			// in a narrow terminal). Re-wrap it at grapheme granularity.
+		if (gWidth > maxWidth && isPasteMarker(grapheme)) {
+			// Paste marker wider than maxWidth (narrow terminal). Re-wrap it
+			// at grapheme granularity.
 
 			// The segment remains logically atomic for cursor
 			// movement / editing — the split is purely visual for word-wrap layout.
+			// Only paste markers are re-wrapped: any other wide grapheme cannot
+			// be split further, so it falls through and overflows visually.
 			const subChunks = wordWrapLine(grapheme, maxWidth);
 			for (let j = 0; j < subChunks.length - 1; j++) {
 				const sc = subChunks[j]!;
