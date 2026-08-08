@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir, getBinDir } from "./config.ts";
 import { migrateKeybindingsConfig } from "./core/keybindings.ts";
+import { writeFileAtomicSync } from "./utils/atomic-write.ts";
 
 const MIGRATION_GUIDE_URL =
 	"https://github.com/earendil-works/pi-mono/blob/main/packages/coding-agent/CHANGELOG.md#extensions-migration";
@@ -29,8 +30,9 @@ export function migrateAuthToAuthJson(): string[] {
 
 	const migrated: Record<string, unknown> = {};
 	const providers: string[] = [];
+	let oauthParsed = false;
 
-	// Migrate oauth.json
+	// Read oauth.json
 	if (existsSync(oauthPath)) {
 		try {
 			const oauth = JSON.parse(readFileSync(oauthPath, "utf-8"));
@@ -38,35 +40,55 @@ export function migrateAuthToAuthJson(): string[] {
 				migrated[provider] = { type: "oauth", ...(cred as object) };
 				providers.push(provider);
 			}
-			renameSync(oauthPath, `${oauthPath}.migrated`);
+			oauthParsed = true;
 		} catch {
 			// Skip on error
 		}
 	}
 
-	// Migrate settings.json apiKeys
+	// Read settings.json apiKeys
+	let settings: Record<string, unknown> | undefined;
 	if (existsSync(settingsPath)) {
 		try {
 			const content = readFileSync(settingsPath, "utf-8");
-			const settings = JSON.parse(content);
-			if (settings.apiKeys && typeof settings.apiKeys === "object") {
-				for (const [provider, key] of Object.entries(settings.apiKeys)) {
+			const parsed = JSON.parse(content);
+			if (parsed.apiKeys && typeof parsed.apiKeys === "object") {
+				for (const [provider, key] of Object.entries(parsed.apiKeys)) {
 					if (!migrated[provider] && typeof key === "string") {
 						migrated[provider] = { type: "api_key", key };
 						providers.push(provider);
 					}
 				}
-				delete settings.apiKeys;
-				writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+				delete parsed.apiKeys;
+				settings = parsed;
 			}
 		} catch {
 			// Skip on error
 		}
 	}
 
+	// Write auth.json first, then remove the credentials from their old
+	// locations. A crash between these steps duplicates credentials instead of
+	// losing them: an existing auth.json skips the migration on the next run.
 	if (Object.keys(migrated).length > 0) {
 		mkdirSync(dirname(authPath), { recursive: true });
-		writeFileSync(authPath, JSON.stringify(migrated, null, 2), { mode: 0o600 });
+		writeFileAtomicSync(authPath, JSON.stringify(migrated, null, 2), 0o600);
+	}
+
+	if (settings) {
+		try {
+			writeFileAtomicSync(settingsPath, JSON.stringify(settings, null, 2));
+		} catch {
+			// Skip on error; apiKeys remain in settings.json for the next run
+		}
+	}
+
+	if (oauthParsed) {
+		try {
+			renameSync(oauthPath, `${oauthPath}.migrated`);
+		} catch {
+			// Skip on error
+		}
 	}
 
 	return providers;

@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.ts";
-import { SettingsManager } from "../src/core/settings-manager.ts";
+import { FileSettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
 
 describe("SettingsManager", () => {
 	const testDir = join(process.cwd(), "test-settings-tmp");
@@ -579,6 +579,39 @@ describe("SettingsManager", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ shellPath: "~" }));
 			const manager = SettingsManager.create(projectDir, agentDir);
 			expect(manager.getShellPath()).toBe(homedir());
+		});
+	});
+
+	describe("FileSettingsStorage durability", () => {
+		it("should merge first-time writes with content created before the write lock is taken", () => {
+			const storage = new FileSettingsStorage(projectDir, agentDir);
+			const settingsPath = join(agentDir, "settings.json");
+
+			let calls = 0;
+			storage.withLock("global", (current) => {
+				calls++;
+				if (calls === 1) {
+					// Simulate another process creating the file between our unlocked
+					// read and the write lock acquisition.
+					writeFileSync(settingsPath, JSON.stringify({ theme: "dark" }));
+				}
+				const merged = { ...(current ? JSON.parse(current) : {}), defaultModel: "model-a" };
+				return JSON.stringify(merged);
+			});
+
+			expect(calls).toBe(2);
+			expect(JSON.parse(readFileSync(settingsPath, "utf-8"))).toEqual({
+				theme: "dark",
+				defaultModel: "model-a",
+			});
+		});
+
+		it("should write settings atomically without leaving temp files", () => {
+			const storage = new FileSettingsStorage(projectDir, agentDir);
+			storage.withLock("global", () => JSON.stringify({ theme: "dark" }));
+
+			expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8"))).toEqual({ theme: "dark" });
+			expect(readdirSync(agentDir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 		});
 	});
 });

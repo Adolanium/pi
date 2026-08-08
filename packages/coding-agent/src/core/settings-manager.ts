@@ -2,10 +2,11 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Transport } from "@earendil-works/pi-ai";
 import type { TuiMode as RendererTuiMode, ScrollViewScrollbar } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
+import { writeFileAtomicSync } from "../utils/atomic-write.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 
@@ -236,23 +237,32 @@ export class FileSettingsStorage implements SettingsStorage {
 
 		let release: (() => void) | undefined;
 		try {
-			// Only create directory and lock if file exists or we need to write
-			const fileExists = existsSync(path);
-			if (fileExists) {
+			// Only lock if the file exists; a missing file may be a pure read that
+			// must not create the directory.
+			let current: string | undefined;
+			if (existsSync(path)) {
 				release = this.acquireLockSyncWithRetry(path);
+				current = readFileSync(path, "utf-8");
 			}
-			const current = fileExists ? readFileSync(path, "utf-8") : undefined;
-			const next = fn(current);
-			if (next !== undefined) {
-				// Only create directory when we actually need to write
-				if (!existsSync(dir)) {
-					mkdirSync(dir, { recursive: true });
-				}
-				if (!release) {
-					release = this.acquireLockSyncWithRetry(path);
-				}
-				writeFileSync(path, next, "utf-8");
+			let next = fn(current);
+			if (next === undefined) {
+				return;
 			}
+			// Only create directory when we actually need to write
+			if (!existsSync(dir)) {
+				mkdirSync(dir, { recursive: true });
+			}
+			if (!release) {
+				// First-time write: take the lock, then merge from whatever another
+				// process may have written before we acquired it.
+				release = this.acquireLockSyncWithRetry(path);
+				current = existsSync(path) ? readFileSync(path, "utf-8") : undefined;
+				next = fn(current);
+				if (next === undefined) {
+					return;
+				}
+			}
+			writeFileAtomicSync(path, next);
 		} finally {
 			if (release) {
 				release();

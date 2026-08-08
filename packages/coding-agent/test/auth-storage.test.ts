@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CredentialStore, createModels, type Provider } from "@earendil-works/pi-ai";
@@ -531,5 +531,18 @@ describe("AuthStorage", () => {
 		writeFileSync(authJsonPath, "{invalid-json", "utf8");
 		await expect(storage.modify("openai", async () => ({ type: "api_key", key: "new" }))).rejects.toThrow();
 		expect(readFileSync(authJsonPath, "utf8")).toBe("{invalid-json");
+	});
+
+	test("writes auth.json atomically with restrictive permissions and no leftover temp files", async () => {
+		const storage = AuthStorage.create(authJsonPath);
+		await storage.modify("anthropic", async () => ({ type: "api_key", key: "secret" }));
+
+		expect(JSON.parse(readFileSync(authJsonPath, "utf-8"))).toEqual({
+			anthropic: { type: "api_key", key: "secret" },
+		});
+		if (process.platform !== "win32") {
+			expect(statSync(authJsonPath).mode & 0o777).toBe(0o600);
+		}
+		expect(readdirSync(tempDir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 	});
 });
