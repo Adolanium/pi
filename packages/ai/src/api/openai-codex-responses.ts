@@ -784,6 +784,24 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
 
+	const parseEvent = (chunk: string): Record<string, unknown> | undefined => {
+		const dataLines = chunk
+			.split("\n")
+			.filter((l) => l.startsWith("data:"))
+			.map((l) => l.slice(5).trim());
+		if (dataLines.length === 0) return undefined;
+		const data = dataLines.join("\n").trim();
+		if (!data || data === "[DONE]") return undefined;
+		try {
+			return JSON.parse(data) as Record<string, unknown>;
+		} catch (cause) {
+			throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
+				cause,
+				payload: data,
+			});
+		}
+	};
+
 	try {
 		while (true) {
 			if (signal?.aborted) {
@@ -793,32 +811,23 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
+			buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+			buffer = buffer.replace(/\r\n/g, "\n");
 
 			let idx = buffer.indexOf("\n\n");
 			while (idx !== -1) {
 				const chunk = buffer.slice(0, idx);
 				buffer = buffer.slice(idx + 2);
-
-				const dataLines = chunk
-					.split("\n")
-					.filter((l) => l.startsWith("data:"))
-					.map((l) => l.slice(5).trim());
-				if (dataLines.length > 0) {
-					const data = dataLines.join("\n").trim();
-					if (data && data !== "[DONE]") {
-						try {
-							yield JSON.parse(data) as Record<string, unknown>;
-						} catch (cause) {
-							throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
-								cause,
-								payload: data,
-							});
-						}
-					}
-				}
+				const event = parseEvent(chunk);
+				if (event) yield event;
 				idx = buffer.indexOf("\n\n");
+			}
+
+			// Some servers close the stream right after the last data line, without a trailing blank line.
+			if (done) {
+				const event = parseEvent(buffer);
+				if (event) yield event;
+				break;
 			}
 		}
 	} finally {

@@ -528,6 +528,19 @@ export async function processResponsesStream<TApi extends Api>(
 	const getOrCreateSlot = (outputIndex: number, item: ResponseOutputItem): ResponsesOutputSlot | undefined => {
 		return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
 	};
+	// Non-compliant Responses-compatible endpoints (Azure, OpenRouter, proxies) can
+	// stream text deltas without a preceding response.output_item.added event.
+	const getOrCreateTextSlot = (outputIndex: number): Extract<ResponsesOutputSlot, { type: "text" }> => {
+		const existing = getSlot(outputIndex, "text");
+		if (existing) return existing;
+		return createSlot(outputIndex, {
+			type: "message",
+			id: "",
+			role: "assistant",
+			status: "in_progress",
+			content: [],
+		}) as Extract<ResponsesOutputSlot, { type: "text" }>;
+	};
 	// Azure OpenAI can omit reasoning.encrypted_content from response.output_item.done
 	// and provide it only in response.completed.response.output. Backfill the
 	// persisted reasoning signature from the terminal response to keep store:false
@@ -628,8 +641,7 @@ export async function processResponsesStream<TApi extends Api>(
 				partial: output,
 			});
 		} else if (event.type === "response.output_text.delta") {
-			const slot = getSlot(event.output_index, "text");
-			if (!slot) continue;
+			const slot = getOrCreateTextSlot(event.output_index);
 			slot.block.text += event.delta;
 			stream.push({
 				type: "text_delta",
@@ -638,8 +650,7 @@ export async function processResponsesStream<TApi extends Api>(
 				partial: output,
 			});
 		} else if (event.type === "response.refusal.delta") {
-			const slot = getSlot(event.output_index, "text");
-			if (!slot) continue;
+			const slot = getOrCreateTextSlot(event.output_index);
 			slot.block.text += event.delta;
 			stream.push({
 				type: "text_delta",
